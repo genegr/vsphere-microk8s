@@ -1,0 +1,61 @@
+- name: Update all packages
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    name: "*"
+    state: latest
+
+- name: Check if a reboot is needed
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+    get_checksum: no 
+  register: reboot_required_file
+
+- name: Reboot Ubuntu server
+  ansible.builtin.reboot:
+    msg: "Reboot initiated by Ansible due to kernel updates"
+    connect_timeout: 5
+    reboot_timeout: 300
+    pre_reboot_delay: 0
+    post_reboot_delay: 30
+    test_command: uptime
+  when: reboot_required_file.stat.exists
+
+- name: Install Snaps
+  community.general.snap:
+    name: "{{ item }}"
+    channel: "latest/stable"
+    classic: true
+  loop: [microk8s, kubectl]
+
+- name: Wait for MicroK8s
+  command: microk8s status --wait-ready
+
+- name: Configure External Cloud Provider Flags
+  lineinfile:
+    path: "/var/snap/microk8s/current/args/{{ item }}"
+    line: "--cloud-provider=external"
+  loop: [kubelet, kube-controller-manager]
+  register: uk8s_flags
+
+- name: Restart MicroK8s to apply flags
+  ansible.builtin.systemd:
+    name: snap.microk8s.daemon-kubelite
+    state: restarted
+  when: uk8s_flags.changed
+
+- name: Wait for MicroK8s
+  command: microk8s status --wait-ready
+  changed_when: false
+
+- name: Fetch Kubeconfig to local machine
+  command: microk8s config
+  register: raw_conf
+
+- name: Patch and save kubeconfig locally
+  delegate_to: localhost
+  become: false
+  copy:
+    content: "{{ raw_conf.stdout | replace('127.0.0.1', inventory_hostname) }}"
+    dest: "{{ playbook_dir }}/microk8s.config"
+    mode: '0600'

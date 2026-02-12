@@ -1,0 +1,23 @@
+---
+# Where to create the CA material ON THE MICROK8S NODE
+microk8s_ca_dir: /root/microk8s-ca
+
+# CA DN (matches your openssl-ca.cnf)
+microk8s_ca_country: "IT"
+microk8s_ca_state: "Lazio"
+microk8s_ca_locality: "Rome"
+microk8s_ca_org: "MicroK8s"
+microk8s_ca_ou: "Cluster CA"
+microk8s_ca_cn: "microk8s-root-ca"
+
+microk8s_ca_days: 3650
+
+# Safety/idempotency:
+# - by default we DO NOT regenerate/refresh if marker exists
+microk8s_ca_force: false
+ca_marker: .ansible_local_ca_done
+
+# Waiting
+microk8s_pods_ready_timeout_seconds: 600
+microk8s_pods_ready_poll_seconds: 10
+

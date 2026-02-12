@@ -1,0 +1,3 @@
+microk8s.config
+vars/all/vault.yml
+ansible-venv/.venv/

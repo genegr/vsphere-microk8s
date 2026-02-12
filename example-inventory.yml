@@ -1,0 +1,49 @@
+all:
+  vars:
+    # --- Infrastructure Variables ---
+    ubuntu_version: "24.04"
+    vcenter_hostname: "my.vcenter.me"
+    vsphere_datacenter: "MyDC"
+    vsphere_cluster: "cluster01"
+    vsphere_datastore: "mk8s-datastore"
+    vsphere_network: "VM Network 2"
+    vsphere_folder: "/MyDC/vm/K8s"
+    vm_name: "ubuntu-2404-k8s"
+    vm_hostname: "microk8s"
+    vm_num_cpus: 4
+    vm_memory_mb: 8192
+    vm_disk_size_gb: 20
+    vm_ip_cidr: 192.168.1.72/24
+    vm_gateway: 192.168.1.1
+    vm_dns_list: [192.168.1.1]
+    vm_user: myuser
+    vm_password: mypassword
+    #vm_ssh_public_key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDQBmx3eeIRyj76ORgI8RdU9QHL8gW6OW6VVmjnxlQS6d0NGBncGq5KuauKAKKtdxUlkmJb6+/DzUJTF95cEZSlRQnd+nNrFqJ6u4QbYYH6VFwwwpDpLwa3fjlSIA0ymU1PEG8nq5zzwYOBnLA7uJhxkJZX+7M8bxHCJkTydgzgdoPADgV/C8li98K/MrFpt6Zxvp4lMhtC++tRNvoHFQZLOQrvPsWIWaWtL25Cusm++TCLag/B7VBqdXYSL5Fk2I4kJ0SSz07GyDc6WufOxCsvySMLp3HVjFK6hSu27FEnLjzxUib0tHygnX/fnCWqVmQD+KG1JVM7nXucRPD4hlzhrGSiS7myfRXjD4uEpB0c4ckF6wvyGLjlvlrxw6SD12IhSQPS2Nv1KHMi+WO3MyhBOTiwwSUvNewqtQb0jDR6+zmPkL59Fhr7IcG39O8R5EcrBnTdqzkZqmb6KcRGUKxSt2Bss+NkBaOSKHN/Y3+H0aRx/L2WysVxbYiJf+SREn8="
+    
+    # --- K8s Variables ---
+    cluster_id: "microk8s-cluster-01"
+    csi_version: "v3.6.0"
+    # vSphere datastore you want Kubernetes volumes to land on
+    vsphere_target_datastore: "mk8s-datastore"
+
+    # Tagging + policy
+    vsphere_storage_tag_category: "k8s-storage"
+    vsphere_storage_tag_name: "microk8s-ds"
+    vsphere_storage_policy_name: "microk8s-storage-policy"
+
+    # Kubernetes StorageClass
+    vsphere_storageclass_name: "vsphere-csi-sc"
+    vsphere_storageclass_default: true
+    vsphere_storageclass_reclaim_policy: Delete
+    vsphere_storageclass_allow_expansion: true
+    vsphere_storageclass_volume_binding_mode: WaitForFirstConsumer
+    vsphere_storageclass_fstype: ext4
+
+    # Observability persistent storage
+    prometheus_retention: 8d
+    grafana_pvc_size: 2Gi
+    prometheus_pvc_size: 5Gi
+    alertmanager_pvc_size: 2Gi
+  hosts:
+    localhost:
+      ansible_connection: local

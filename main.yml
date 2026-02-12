@@ -1,0 +1,47 @@
+---
+- name: Step 1 - Provision vSphere VM
+  hosts: localhost
+  connection: local
+  vars_files:
+    - vars/all/vault.yml
+  tags: [step1, vm_provision]
+  roles:
+    - role: vm_provisioning
+
+- name: Step 2 - Install MicroK8s
+  hosts: microk8s_node
+  gather_facts: no
+  become: true
+  tags: [step2, microk8s_install]
+  roles:
+    - role: microk8s_install
+
+- name: Step 3 - Create local CA on MicroK8s node to refresh certs
+  hosts: microk8s_node
+  become: true
+  gather_facts: true
+  vars:
+    force_ca_refresh: false
+  tags: [step3, ca_refresh]
+  roles:
+    - role: microk8s_local_ca
+
+- name: Step 4 - Deploy vSphere CSI/CPI
+  hosts: microk8s_node
+  vars_files:
+    - vars/all/vault.yml
+  vars:
+    force_vsphere_integration: false
+  tags: [step4, vsphere_integration]
+  roles:
+    - role: vsphere_integration
+
+- name: Step 5 - Enable MicroK8s observability add-on
+  hosts: microk8s_node
+  become: true
+  gather_facts: true
+  vars:
+    force_observability: false
+  tags: [step5, observability]
+  roles:
+    - role: microk8s_observability

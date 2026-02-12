@@ -1,0 +1,362 @@
+---
+- name: Set facts
+  ansible.builtin.set_fact:
+    k8s_conf: "{{ playbook_dir }}/microk8s.config"
+    microk8s_kubelet_root: "{{ microk8s_kubelet_root | default('/var/snap/microk8s/common/var/lib/kubelet') }}"
+    vsphere_csi_version: "{{ csi_version | default('v3.6.0') }}"
+    vsphere_csi_manifest_url: "https://raw.githubusercontent.com/kubernetes-sigs/vsphere-csi-driver/{{ csi_version | default('v3.6.0') }}/manifests/vanilla/vsphere-csi-driver.yaml"
+    vsphere_csi_controller_replicas: "{{ vsphere_csi_controller_replicas | default(1) }}"
+    vcenter_lookup_args:
+      vcenter_hostname: "{{ vcenter_hostname }}"
+      vcenter_username: "{{ vault_vcenter_username }}"
+      vcenter_password: "{{ vault_vcenter_password }}"
+      vcenter_validate_certs: false
+
+# -------------------------------------------------------------------
+# Node prep (labels + CPI required taint)
+# -------------------------------------------------------------------
+- name: Label and taint Node for external cloud-provider initialization (delegated to localhost)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    definition:
+      apiVersion: v1
+      kind: Node
+      metadata:
+        name: "{{ ansible_facts['hostname'] }}"
+        labels:
+          node-role.kubernetes.io/master: ""
+          node-role.kubernetes.io/control-plane: ""
+      spec:
+        # Required for external cloud-provider init flow; CCM removes it once initialized
+        taints:
+          - key: node.cloudprovider.kubernetes.io/uninitialized
+            value: "true"
+            effect: NoSchedule
+    state: patched
+  delegate_to: localhost
+
+# -------------------------------------------------------------------
+# vSphere CPI (CCM)
+# -------------------------------------------------------------------
+- name: Build CPI credentials dictionary with dynamic keys
+  ansible.builtin.set_fact:
+    cpi_auth_data: "{{ { vcenter_hostname ~ '.username': vault_vcenter_username, vcenter_hostname ~ '.password': vault_vcenter_password } }}"
+
+- name: Create CPI Secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: vsphere-cpi-creds
+        namespace: kube-system
+      type: Opaque
+      stringData: "{{ cpi_auth_data }}"
+  delegate_to: localhost
+
+- name: Create CPI ConfigMap
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: cloud-config
+        namespace: kube-system
+      data:
+        vsphere.conf: |
+          [Global]
+          insecure-flag = "true"
+          secret-name = "vsphere-cpi-creds"
+          secret-namespace = "kube-system"
+
+          [VirtualCenter "{{ vcenter_hostname }}"]
+          port = "443"
+          datacenters = "{{ vsphere_datacenter }}"
+  delegate_to: localhost
+
+- name: Install CPI Manifests
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    src: "{{ item }}"
+  loop:
+    - https://raw.githubusercontent.com/kubernetes/cloud-provider-vsphere/master/manifests/controller-manager/cloud-controller-manager-roles.yaml
+    - https://raw.githubusercontent.com/kubernetes/cloud-provider-vsphere/master/manifests/controller-manager/cloud-controller-manager-role-bindings.yaml
+    - https://github.com/kubernetes/cloud-provider-vsphere/raw/master/manifests/controller-manager/vsphere-cloud-controller-manager-ds.yaml
+  delegate_to: localhost
+
+- name: Wait for vSphere Cloud Controller Manager DaemonSet to be ready
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ k8s_conf }}"
+    api_version: apps/v1
+    kind: DaemonSet
+    name: vsphere-cloud-controller-manager
+    namespace: kube-system
+  register: ccm_ds
+  until: >
+    (ccm_ds.resources | length) > 0 and
+    ((ccm_ds.resources[0].status.numberReady | default(0)) | int) >= 1
+  retries: 30
+  delay: 10
+  delegate_to: localhost
+
+- name: Wait for ProviderID to be set by CPI (must not be empty or vsphere://na)
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ k8s_conf }}"
+    api_version: v1
+    kind: Node
+    name: "{{ ansible_facts['hostname'] }}"
+  register: node_info
+  until: >
+    (node_info.resources | length) > 0 and
+    (node_info.resources[0].spec.providerID | default('')) not in ['', 'vsphere://na']
+  retries: 30
+  delay: 10
+  delegate_to: localhost
+
+# -------------------------------------------------------------------
+# vSphere CSI (latest, vanilla manifests) + MicroK8s kubelet-root patch
+# -------------------------------------------------------------------
+- name: Create CSI Namespace
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    api_version: v1
+    kind: Namespace
+    name: vmware-system-csi
+    state: present
+  delegate_to: localhost
+
+- name: Create CSI Config Secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: vsphere-config-secret
+        namespace: vmware-system-csi
+      type: Opaque
+      stringData:
+        csi-vsphere.conf: |
+          [Global]
+          cluster-id = "{{ cluster_id }}"
+          insecure-flag = "true"
+
+          [VirtualCenter "{{ vcenter_hostname }}"]
+          user = "{{ vault_vcenter_username }}"
+          password = "{{ vault_vcenter_password }}"
+          port = "443"
+          datacenters = "{{ vsphere_datacenter }}"
+  delegate_to: localhost
+
+# Important: remove old controller/daemonset to avoid immutable-field issues across versions
+- name: Remove old CSI controller Deployment (if present)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    api_version: apps/v1
+    kind: Deployment
+    name: vsphere-csi-controller
+    namespace: vmware-system-csi
+    state: absent
+  delegate_to: localhost
+
+- name: Remove old CSI node DaemonSet (if present)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    api_version: apps/v1
+    kind: DaemonSet
+    name: vsphere-csi-node
+    namespace: vmware-system-csi
+    state: absent
+  delegate_to: localhost
+
+- name: Deploy CSI Driver
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    src: "{{ vsphere_csi_manifest_url }}"
+  delegate_to: localhost
+
+# Single-node MicroK8s: replicas=3 + anti-affinity will leave extra pods Pending; default to 1
+- name: Scale CSI controller for MicroK8s (single-node friendly)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    definition:
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: vsphere-csi-controller
+        namespace: vmware-system-csi
+      spec:
+        replicas: "{{ vsphere_csi_controller_replicas | int }}"
+    state: patched
+  delegate_to: localhost
+
+# MicroK8s kubelet root fix:
+# - hostPath MUST be /var/snap/microk8s/common/var/lib/kubelet (symlink to /var/lib/kubelet is not sufficient)
+# - node-driver-registrar's kubelet-registration-path MUST point to the host kubelet root
+- name: Patch CSI node DaemonSet for MicroK8s kubelet root
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    definition:
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: vsphere-csi-node
+        namespace: vmware-system-csi
+      spec:
+        template:
+          spec:
+            containers:
+              - name: node-driver-registrar
+                env:
+                  - name: ADDRESS
+                    value: /csi/csi.sock
+                  - name: DRIVER_REG_SOCK_PATH
+                    value: "{{ microk8s_kubelet_root }}/plugins/csi.vsphere.vmware.com/csi.sock"
+                livenessProbe:
+                  exec:
+                    command:
+                      - /csi-node-driver-registrar
+                      - "--kubelet-registration-path={{ microk8s_kubelet_root }}/plugins/csi.vsphere.vmware.com/csi.sock"
+                      - "--mode=kubelet-registration-probe"
+              - name: vsphere-csi-node
+                volumeMounts:
+                  - name: pods-mount-dir
+                    mountPath: /var/lib/kubelet
+                    mountPropagation: Bidirectional
+            volumes:
+              - name: registration-dir
+                hostPath:
+                  path: "{{ microk8s_kubelet_root }}/plugins_registry"
+                  type: Directory
+              - name: plugin-dir
+                hostPath:
+                  path: "{{ microk8s_kubelet_root }}/plugins/csi.vsphere.vmware.com"
+                  type: DirectoryOrCreate
+              - name: pods-mount-dir
+                hostPath:
+                  path: "{{ microk8s_kubelet_root }}"
+                  type: Directory
+    state: patched
+  delegate_to: localhost
+
+- name: Wait for CSI controller Deployment to be Available
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ k8s_conf }}"
+    api_version: apps/v1
+    kind: Deployment
+    name: vsphere-csi-controller
+    namespace: vmware-system-csi
+  register: csi_ctl
+  until: >
+    (csi_ctl.resources | length) > 0 and
+    ((csi_ctl.resources[0].status.availableReplicas | default(0)) | int) >= 1
+  retries: 30
+  delay: 10
+  delegate_to: localhost
+
+- name: Wait for CSI node DaemonSet to be Ready
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ k8s_conf }}"
+    api_version: apps/v1
+    kind: DaemonSet
+    name: vsphere-csi-node
+    namespace: vmware-system-csi
+  register: csi_node_ds
+  until: >
+    (csi_node_ds.resources | length) > 0 and
+    ((csi_node_ds.resources[0].status.numberReady | default(0)) | int) >= 1
+  retries: 30
+  delay: 10
+  delegate_to: localhost
+
+#
+# -------------------------
+# vSphere: tag datastore -> policy -> Kubernetes StorageClass
+# -------------------------
+
+- name: Lookup target datastore MoID (by inventory path)
+  set_fact:
+    vsphere_target_datastore_moid: >-
+      {{ lookup('vmware.vmware.moid_from_path',
+                '/' ~ vsphere_datacenter ~ '/datastore/' ~ vsphere_target_datastore,
+                **vcenter_lookup_args) }}
+  delegate_to: localhost
+
+- name: Ensure tag category exists for datastore selection
+  community.vmware.vmware_category:
+    hostname: '{{ vcenter_hostname }}'
+    username: "{{ vault_vcenter_username }}"
+    password: "{{ vault_vcenter_password }}"
+    validate_certs: false
+    category_name: "{{ vsphere_storage_tag_category }}"
+    category_description: "Kubernetes datastore selection"
+    category_cardinality: "single"
+    associable_object_types:
+    - Datastore
+    - Datastore Cluster
+    state: present
+  delegate_to: localhost
+
+- name: Ensure tag exists for datastore selection
+  community.vmware.vmware_tag:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vault_vcenter_username }}"
+    password: "{{ vault_vcenter_password }}"
+    validate_certs: false
+    state: present
+    tag_name: "{{ vsphere_storage_tag_name }}"
+    category_name: "{{ vsphere_storage_tag_category }}"
+    tag_description: "Kubernetes volumes datastore tag"
+  delegate_to: localhost
+
+- name: Attach tag to target datastore
+  community.vmware.vmware_tag_manager:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vault_vcenter_username }}"
+    password: "{{ vault_vcenter_password }}"
+    validate_certs: false
+    tag_names: 
+      - "{{ vsphere_storage_tag_name }}"
+    moid: "{{ vsphere_target_datastore_moid }}"
+    object_type: "Datastore"
+    state: add
+  delegate_to: localhost
+
+- name: Create or update a vSphere tag-based storage policy (SPBM)
+  community.vmware.vmware_vm_storage_policy:
+    hostname: "{{ vcenter_hostname }}"
+    username: "{{ vault_vcenter_username }}"
+    password: "{{ vault_vcenter_password }}"
+    validate_certs: false
+    name: "{{ vsphere_storage_policy_name }}"
+    description: "Kubernetes volumes policy (tag={{ vsphere_storage_tag_category }}:{{ vsphere_storage_tag_name }})"
+    tag_category: "{{ vsphere_storage_tag_category }}"
+    tag_name: "{{ vsphere_storage_tag_name }}"
+    tag_affinity: true
+    state: present
+  delegate_to: localhost
+
+- name: Create Kubernetes StorageClass backed by the vSphere Storage Policy
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k8s_conf }}"
+    definition:
+      apiVersion: storage.k8s.io/v1
+      kind: StorageClass
+      metadata:
+        name: "{{ vsphere_storageclass_name }}"
+        annotations: >-
+          {{
+            {'storageclass.kubernetes.io/is-default-class': 'true'}
+            if (vsphere_storageclass_default | default(false) | bool)
+            else {}
+          }}
+      provisioner: "csi.vsphere.vmware.com"
+      allowVolumeExpansion: "{{ vsphere_storageclass_allow_expansion | default(true) | bool }}"
+      reclaimPolicy: "{{ vsphere_storageclass_reclaim_policy | default('Delete') }}"
+      volumeBindingMode: "{{ vsphere_storageclass_volume_binding_mode | default('WaitForFirstConsumer') }}"
+      parameters:
+        storagepolicyname: "{{ vsphere_storage_policy_name }}"
+        csi.storage.k8s.io/fstype: "{{ vsphere_storageclass_fstype | default('ext4') }}"
+  delegate_to: localhost

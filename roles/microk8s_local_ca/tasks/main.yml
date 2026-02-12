@@ -1,0 +1,107 @@
+---
+- name: Ensure required packages on MicroK8s node
+  ansible.builtin.apt:
+    name: [openssl, ca-certificates]
+    state: present
+    update_cache: true
+  when: ansible_facts.os_family == "Debian"
+
+# --- IDEMPOTENCY CHECK ---
+- name: Set marker path variable
+  ansible.builtin.set_fact:
+    microk8s_ca_marker_path: "{{ microk8s_ca_dir }}/{{ ca_marker }}"
+
+- name: Check if local CA refresh marker exists
+  ansible.builtin.stat:
+    path: "{{ microk8s_ca_marker_path }}"
+  register: ca_marker_stat
+
+- name: Decide whether to run CA refresh
+  ansible.builtin.set_fact:
+    do_ca_refresh: "{{ force_ca_refresh | default(false) | bool or (not ca_marker_stat.stat.exists) }}"
+
+# --- EXECUTION BLOCK ---
+- name: Perform CA Refresh and Reboot
+  when: do_ca_refresh | bool
+  block:
+    - name: Ensure CA directory exists
+      ansible.builtin.file:
+        path: "{{ microk8s_ca_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Write openssl CA config
+      ansible.builtin.copy:
+        dest: "{{ microk8s_ca_dir }}/openssl-ca.cnf"
+        mode: "0600"
+        content: |
+          [ req ]
+          default_bits       = 4096
+          prompt             = no
+          default_md         = sha256
+          distinguished_name = dn
+          x509_extensions    = v3_ca
+          [ dn ]
+          C  = {{ microk8s_ca_country }}
+          ST = {{ microk8s_ca_state }}
+          L  = {{ microk8s_ca_locality }}
+          O  = {{ microk8s_ca_org }}
+          OU = {{ microk8s_ca_ou }}
+          CN = {{ microk8s_ca_cn }}
+          [ v3_ca ]
+          basicConstraints       = critical, CA:true
+          keyUsage               = critical, keyCertSign, cRLSign
+          subjectKeyIdentifier   = hash
+          authorityKeyIdentifier = keyid:always
+
+    - name: Generate CA private key
+      ansible.builtin.command: >
+        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out {{ microk8s_ca_dir }}/ca.key
+      args:
+        creates: "{{ microk8s_ca_dir }}/ca.key"
+
+    - name: Generate CA certificate
+      ansible.builtin.command: >
+        openssl req -x509 -new
+        -key {{ microk8s_ca_dir }}/ca.key
+        -days {{ microk8s_ca_days }}
+        -out {{ microk8s_ca_dir }}/ca.crt
+        -config {{ microk8s_ca_dir }}/openssl-ca.cnf
+        -extensions v3_ca
+      args:
+        creates: "{{ microk8s_ca_dir }}/ca.crt"
+
+    - name: Refresh MicroK8s certificates
+      ansible.builtin.command: "microk8s refresh-certs {{ microk8s_ca_dir }}/"
+      changed_when: true
+
+    - name: Reboot node after refresh-certs
+      ansible.builtin.reboot:
+        reboot_timeout: 900
+
+    - name: Wait for MicroK8s ready after reboot
+      ansible.builtin.command: microk8s status --wait-ready
+      changed_when: false
+
+    - name: Write marker to prevent accidental re-runs
+      ansible.builtin.file:
+        path: "{{ microk8s_ca_marker_path }}"
+        mode: "0644"
+        state: touch
+
+# --- UPDATE CONTROL NODE ARTIFACTS (Always Run) ---
+# We must do this because the CA changed (or might be missing locally), 
+# and the old kubeconfig from Step 2 is now invalid.
+
+- name: Generate fresh kubeconfig (with new CA embedded)
+  ansible.builtin.command: microk8s config
+  register: refreshed_kubeconfig
+  changed_when: false
+
+- name: Save fresh kubeconfig to control node
+  ansible.builtin.copy:
+    content: "{{ refreshed_kubeconfig.stdout | replace('127.0.0.1', inventory_hostname) }}"
+    dest: "{{ playbook_dir }}/microk8s.config"
+    mode: '0600'
+  delegate_to: localhost
+  become: false

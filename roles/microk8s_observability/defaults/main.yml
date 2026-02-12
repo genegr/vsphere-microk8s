@@ -1,0 +1,7 @@
+---
+observability_overrides_path: /root/observability-overrides.yaml
+observability_storage_class: vsphere-csi-sc
+prometheus_retention: 15d
+grafana_pvc_size: 5Gi
+prometheus_pvc_size: 20Gi
+alertmanager_pvc_size: 2Gi

@@ -1,0 +1,35 @@
+- name: Run Terraform Apply
+  community.general.terraform:
+    project_path: "{{ tf_project_path }}"
+    state: present
+    binary_path: "/snap/bin/terraform"
+    force_init: true
+    variables:
+      vcenter_server: "{{ tf_vcenter }}"
+      vcenter_user: "{{ vault_vcenter_username }}"
+      vcenter_password: "{{ vault_vcenter_password }}"
+      vsphere_datacenter: "{{ tf_vsphere_datacenter }}"
+      vsphere_cluster: "{{ tf_vsphere_cluster }}"
+      vsphere_datastore: "{{ tf_vsphere_datastore }}"
+      vsphere_network: "{{ tf_vsphere_network }}"
+      vsphere_folder: "{{ tf_vsphere_folder }}"
+      vm_name: "{{ tf_vm_name }}"
+      num_cpus: "{{ tf_vm_num_cpus | int }}"
+      memory_mb: "{{ tf_vm_memory_mb | int }}"
+      ssh_public_key: "{{ tf_vm_ssh_public_key }}"
+  register: tf_result
+
+- name: Add the new VM to inventory
+  add_host:
+    name: "{{ tf_result.outputs.default_ip.value }}"
+    groups: microk8s_nodes
+    ansible_user: ubuntu
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
+
+- name: Wait for SSH
+  delegate_to: localhost
+  wait_for:
+    host: "{{ tf_result.outputs.default_ip.value }}"
+    port: 22
+    delay: 5
+    timeout: 300

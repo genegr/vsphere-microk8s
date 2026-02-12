@@ -1,0 +1,132 @@
+---
+- name: Ensure MicroK8s is ready
+  ansible.builtin.command: microk8s status --wait-ready
+  changed_when: false
+
+# -------------------------------------------------------------------
+# IDEMPOTENCY CHECK
+# -------------------------------------------------------------------
+- name: Check MicroK8s status for addons
+  ansible.builtin.command: microk8s status --format yaml
+  register: microk8s_status_out
+  changed_when: false
+
+- name: Parse status to see if observability is enabled
+  ansible.builtin.set_fact:
+    observability_enabled: "{{ 'observability' in (microk8s_status_out.stdout | from_yaml).addons | selectattr('name', 'equalto', 'observability') | selectattr('status', 'equalto', 'enabled') | map(attribute='name') | list }}"
+
+- name: Determine if Enable Observability is needed
+  ansible.builtin.set_fact:
+    do_enable_obs: "{{ (not observability_enabled) or (force_observability | default(false) | bool) }}"
+
+- name: Show execution decision
+  ansible.builtin.debug:
+    msg: "Observability Enable will run: {{ do_enable_obs }}."
+
+# -------------------------------------------------------------------
+# EXECUTION BLOCK
+# -------------------------------------------------------------------
+- name: Run Observability Setup
+  when: do_enable_obs | bool
+  block:
+    - name: Verify storage class exists
+      ansible.builtin.command: "microk8s kubectl get sc {{ observability_storage_class }}"
+      changed_when: false
+
+    - name: Create observability-overrides.yaml (exact content, storageClassName configurable)
+      ansible.builtin.copy:
+        dest: "{{ observability_overrides_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # observability-overrides.yaml
+
+          grafana:
+            persistence:
+              enabled: true
+              type: pvc
+              accessModes: ["ReadWriteOnce"]
+              size: {{ grafana_pvc_size }}
+              storageClassName: {{ observability_storage_class }}
+
+            sidecar:
+              dashboards:
+                enabled: true
+                label: grafana_dashboard
+                labelValue: "1"
+                searchNamespace: observability
+
+          prometheus:
+            prometheusSpec:
+              retention: {{ prometheus_retention }}
+              storageSpec:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: ["ReadWriteOnce"]
+                    resources:
+                      requests:
+                        storage: {{ prometheus_pvc_size }}
+                    storageClassName: {{ observability_storage_class }}
+
+          alertmanager:
+            alertmanagerSpec:
+              storage:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: ["ReadWriteOnce"]
+                    resources:
+                      requests:
+                        storage: {{ alertmanager_pvc_size }}
+                    storageClassName: {{ observability_storage_class }}
+
+          # Critical for IPv4-only clusters: disable dual-stack service settings
+          kubeControllerManager:
+            service:
+              ipDualStack:
+                enabled: false
+              ipFamilyPolicy: SingleStack
+              ipFamilies: [IPv4]
+
+          kubeScheduler:
+            service:
+              ipDualStack:
+                enabled: false
+              ipFamilyPolicy: SingleStack
+              ipFamilies: [IPv4]
+
+    - name: Enable MicroK8s observability add-on using the overrides
+      ansible.builtin.command: "microk8s enable observability --kube-prometheus-stack-values={{ observability_overrides_path }}"
+      register: obs_enable
+      changed_when: true
+      failed_when: obs_enable.rc != 0
+
+# -------------------------------------------------------------------
+# POST-CHECK & CLEANUP (Always Run)
+# -------------------------------------------------------------------
+
+- name: Enforce StorageClass Priorities (Remove default from microk8s-hostpath)
+  ansible.builtin.command: >-
+    microk8s kubectl patch storageclass microk8s-hostpath -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+  register: patch_sc
+  # We ignore errors because microk8s-hostpath might not exist yet if the addon failed
+  failed_when: false
+  # It's only "changed" if the patch actually modified the object
+  changed_when: "'patched' in patch_sc.stdout"
+
+- name: Ensure vSphere StorageClass is marked as default
+  ansible.builtin.command: >-
+    microk8s kubectl patch storageclass {{ observability_storage_class }} -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+  register: patch_vsphere_sc
+  failed_when: false
+  changed_when: "'patched' in patch_vsphere_sc.stdout"
+
+- name: PVCs exist (informational - always run to confirm health)
+  ansible.builtin.command: microk8s kubectl -n observability get pvc
+  register: pvc_list
+  changed_when: false
+  failed_when: false
+
+- name: Show PVCs
+  ansible.builtin.debug:
+    var: pvc_list.stdout_lines
