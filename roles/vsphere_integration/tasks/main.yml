@@ -310,7 +310,7 @@
       set_fact:
         vsphere_target_datastore_moid: >-
           {{ lookup('vmware.vmware.moid_from_path',
-                    '/' ~ vsphere_datacenter ~ '/datastore/' ~ vsphere_target_datastore,
+                    '/' ~ vsphere_datacenter ~ '/datastore/' ~ vsphere_datastore,
                     **vcenter_lookup_args) }}
       delegate_to: localhost
 
