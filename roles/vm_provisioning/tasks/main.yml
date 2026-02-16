@@ -241,13 +241,13 @@
   ansible.builtin.set_fact:
     target_ip: "{{ vm_info.instance.hw_eth0.ipaddresses[0] }}"
 
-- name: Add host to dynamic inventory
-  ansible.builtin.add_host:
-    name: "{{ target_ip }}"
-    groups: microk8s_node
-    ansible_user: "{{ vm_user }}"
-    ansible_password: "{{ vm_password }}"
-    ansible_ssh_common_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
+#- name: Add host to dynamic inventory
+#  ansible.builtin.add_host:
+#    name: "{{ target_ip }}"
+#    groups: microk8s_node
+#    ansible_user: "{{ vm_user }}"
+#    ansible_password: "{{ vm_password }}"
+#    ansible_ssh_common_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
 
 # FIX: Wait for SSH port first (at TCP level)
 - name: Wait for SSH port to be open

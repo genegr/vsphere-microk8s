@@ -1,7 +1,0 @@
-- name: Wait for VM to finish Cloud-Init and accept password
-  ansible.builtin.ping:
-  register: result
-  until: result is not failed
-  retries: 30
-  delay: 10
-  delegate_to: microk8s_node
