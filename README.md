@@ -47,6 +47,10 @@ It is designed to be **idempotent**: you can run the playbook multiple times, an
 *   Injects a custom `observability-overrides.yaml` to force PVCs to use the vSphere StorageClass.
 *   **Idempotency**: Checks `microk8s status`. Skips if the addon is already "enabled".
 
+### Step 5: Enable portainer
+*   Enables the `portainer` addon. 
+*   **Idempotency**: Checks `microk8s status`. Skips if the addon is already "enabled".
+
 ---
 
 ## ⚙️ Configuration
