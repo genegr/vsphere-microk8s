@@ -16,10 +16,11 @@ It is designed to be **idempotent**: you can run the playbook multiple times, an
     *   **CSI**: Deploys the Container Storage Interface for persistent volumes on vSphere Datastores.
     *   **Path Patching**: Automatically patches CSI drivers to work with MicroK8s Snap paths (`/var/snap/...`).
 5.  **Observability**: Enables Prometheus/Grafana with custom overrides to use vSphere StorageClasses for persistence.
+6.  **portainer**: Enables Portainer from the community add-ons.
 
 ---
 
-## 🛠️ The 5-Step Workflow
+## 🛠️ The 6-Step Workflow
 
 ### Step 1: Provision vSphere VM
 *   Checks if the VM exists.
@@ -47,7 +48,7 @@ It is designed to be **idempotent**: you can run the playbook multiple times, an
 *   Injects a custom `observability-overrides.yaml` to force PVCs to use the vSphere StorageClass.
 *   **Idempotency**: Checks `microk8s status`. Skips if the addon is already "enabled".
 
-### Step 5: Enable portainer
+### Step 6: Enable portainer
 *   Enables the `portainer` addon. 
 *   **Idempotency**: Checks `microk8s status`. Skips if the addon is already "enabled".
 
