@@ -306,13 +306,39 @@
     # -------------------------
     # vSphere: Storage Policy & Class
     # -------------------------
-    - name: Lookup target datastore MoID
-      set_fact:
+    - name: Lookup target datastore MoID to identify if it's a Cluster or a single Datastore
+      ansible.builtin.set_fact:
         vsphere_target_datastore_moid: >-
-          {{ lookup('vmware.vmware.moid_from_path',
-                    '/' ~ vsphere_datacenter ~ '/datastore/' ~ vsphere_datastore,
-                    **vcenter_lookup_args) }}
+            {{ lookup('vmware.vmware.moid_from_path',
+                      '/' ~ vsphere_datacenter ~ '/datastore/' ~ vsphere_target_datastore,
+                      **vcenter_lookup_args) }}
       delegate_to: localhost
+
+    - name: Determine if target is a Datastore Cluster based on MoID
+      ansible.builtin.set_fact:
+        is_datastore_cluster: "{{ vsphere_target_datastore_moid.startswith('group-p') }}"
+
+    - name: Gather info about all datastores to find members (if target is a cluster)
+      community.vmware.vmware_datastore_info:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vault_vcenter_username }}"
+        password: "{{ vault_vcenter_password }}"
+        validate_certs: false
+        datacenter_name: "{{ vsphere_datacenter }}"
+      register: datastore_info
+      delegate_to: localhost
+      when: is_datastore_cluster | bool
+
+    - name: Build list of individual Datastores to tag (when Single Datastore)
+      ansible.builtin.set_fact:
+        target_datastore_list:
+          - "{{ vsphere_target_datastore }}"
+      when: not is_datastore_cluster | bool
+
+    - name: Build list of individual Datastores to tag (when Datastore Cluster)
+      ansible.builtin.set_fact:
+        target_datastore_list: "{{ datastore_info.datastores | selectattr('datastore_cluster', 'defined') | selectattr('datastore_cluster', 'equalto', vsphere_target_datastore) | map(attribute='name') | list }}"
+      when: is_datastore_cluster | bool
 
     - name: Ensure tag category exists for datastore selection
       community.vmware.vmware_category:
@@ -341,7 +367,7 @@
         tag_description: "Kubernetes volumes datastore tag"
       delegate_to: localhost
 
-    - name: Attach tag to target datastore
+    - name: Attach tag to individual datastores (either single DS or all members of cluster)
       community.vmware.vmware_tag_manager:
         hostname: "{{ vcenter_hostname }}"
         username: "{{ vault_vcenter_username }}"
@@ -349,9 +375,24 @@
         validate_certs: false
         tag_names: 
           - "{{ vsphere_storage_tag_name }}"
-        moid: "{{ vsphere_target_datastore_moid }}"
+        object_name: "{{ item }}"
         object_type: "Datastore"
         state: add
+      loop: "{{ target_datastore_list }}"
+      delegate_to: localhost
+
+    - name: Attach tag to Datastore Cluster object itself
+      community.vmware.vmware_tag_manager:
+        hostname: "{{ vcenter_hostname }}"
+        username: "{{ vault_vcenter_username }}"
+        password: "{{ vault_vcenter_password }}"
+        validate_certs: false
+        tag_names: 
+          - "{{ vsphere_storage_tag_name }}"
+        object_name: "{{ vsphere_target_datastore }}"
+        object_type: "DatastoreCluster"
+        state: add
+      when: is_datastore_cluster | bool
       delegate_to: localhost
 
     - name: Create or update a vSphere tag-based storage policy (SPBM)

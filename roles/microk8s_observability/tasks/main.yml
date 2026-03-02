@@ -33,7 +33,7 @@
       ansible.builtin.command: "microk8s kubectl get sc {{ observability_storage_class }}"
       changed_when: false
 
-    - name: Create observability-overrides.yaml (exact content, storageClassName configurable)
+    - name: Create observability-overrides.yaml
       ansible.builtin.copy:
         dest: "{{ observability_overrides_path }}"
         owner: root

@@ -1,0 +1,60 @@
+---
+- name: Ensure MicroK8s is ready
+  ansible.builtin.command: microk8s status --wait-ready
+  changed_when: false
+
+# -------------------------------------------------------------------
+# IDEMPOTENCY CHECK
+# -------------------------------------------------------------------
+- name: Check MicroK8s status for addons
+  ansible.builtin.command: microk8s status --format yaml
+  register: microk8s_status_out
+  changed_when: false
+
+- name: Parse status to see if portainer is enabled
+  ansible.builtin.set_fact:
+    portainer_enabled: "{{ 'portainer' in (microk8s_status_out.stdout | from_yaml).addons | selectattr('name', 'equalto', 'portainer') | selectattr('status', 'equalto', 'enabled') | map(attribute='name') | list }}"
+
+- name: Determine if enable portainer is needed
+  ansible.builtin.set_fact:
+    do_enable_portainer: "{{ (not portainer_enabled) or (force_portainer | default(false) | bool) }}"
+
+- name: Show execution decision
+  ansible.builtin.debug:
+    msg: "Portainer Enable will run: {{ do_enable_portainer }}."
+
+# -------------------------------------------------------------------
+# EXECUTION BLOCK
+# -------------------------------------------------------------------
+- name: Run Observability Setup
+  when: do_enable_portainer | bool
+  block:
+    - name: Verify storage class exists
+      ansible.builtin.command: "microk8s kubectl get sc {{ portainer_storage_class }}"
+      changed_when: false
+
+    - name: Enable MicroK8s ccommunity add-on
+      ansible.builtin.command: "microk8s enable community"
+      register: community_enable
+      changed_when: true
+      failed_when: community_enable.rc != 0
+
+    - name: Enable MicroK8s portainer add-on
+      ansible.builtin.command: "microk8s enable portainer"
+      register: portainer_enable
+      changed_when: true
+      failed_when: portainer_enable.rc != 0
+
+# -------------------------------------------------------------------
+# POST-CHECK & CLEANUP (Always Run)
+# -------------------------------------------------------------------
+
+- name: PVCs exist (informational - always run to confirm health)
+  ansible.builtin.command: microk8s kubectl -n portainer get pvc
+  register: pvc_list
+  changed_when: false
+  failed_when: false
+
+- name: Show PVCs
+  ansible.builtin.debug:
+    var: pvc_list.stdout_lines

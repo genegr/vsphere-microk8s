@@ -45,3 +45,13 @@
   tags: [step5, observability]
   roles:
     - role: microk8s_observability
+
+- name: Step 6 - Enable MicroK8s portainer add-on
+  hosts: microk8s_node
+  become: true
+  gather_facts: true
+  vars:
+    force_portainer: false
+  tags: [step6, portainer]
+  roles:
+    - role: microk8s_portainer

@@ -31,6 +31,16 @@
 - name: Wait for MicroK8s
   command: microk8s status --wait-ready
 
+- name: Add user to microk8s group
+  ansible.builtin.user:
+    name: "{{ vm_user }}"
+    groups: microk8s
+
+- name: Hold MicroK8s snap updates (Prevent automatic refresh)
+  ansible.builtin.command:
+    cmd: "snap refresh --hold microk8s"
+  register: snap_hold_result
+
 - name: Configure External Cloud Provider Flags
   lineinfile:
     path: "/var/snap/microk8s/current/args/{{ item }}"

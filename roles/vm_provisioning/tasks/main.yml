@@ -137,25 +137,27 @@
           hostname: "{{ vm_hostname }}"
           manage_etc_hosts: true
           ssh_pwauth: true
-          
-          # Create the User
+
           users:
+            - default
             - name: "{{ vm_user }}"
+              groups: [sudo]
               sudo: "ALL=(ALL) NOPASSWD:ALL"
               shell: /bin/bash
               lock_passwd: false
-              passwd: "{{ vm_password | password_hash('sha512') }}"
-              {% if vm_ssh_public_key is defined and vm_ssh_public_key | length > 0 %}
+              passwd: "{{ vm_password | password_hash("sha512") }}"
               ssh_authorized_keys:
-                - {{ vm_ssh_public_key }}
-              {% endif %}
-          
-          # Redundant check: explicit chpasswd ensures the user is unlockable
-          chpasswd:
-            list: |
-              {{ vm_user }}:{{ vm_password }}
-            expire: False
+                - "{{ vm_ssh_public_key | default('') | trim }}"
 
+          write_files:
+            - path: /etc/ssh/sshd_config.d/99-passwordauth.conf
+              permissions: "0644"
+              content: |
+                PasswordAuthentication yes
+                KbdInteractiveAuthentication no
+
+          runcmd:
+            - [ sh, -c, 'systemctl restart sshd || systemctl restart ssh || true' ]
       delegate_to: localhost
 
     - name: Set boot to efi
@@ -249,7 +251,6 @@
 #    ansible_password: "{{ vm_password }}"
 #    ansible_ssh_common_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
 
-# FIX: Wait for SSH port first (at TCP level)
 - name: Wait for SSH port to be open
   ansible.builtin.wait_for:
     host: "{{ target_ip }}"
@@ -258,14 +259,3 @@
     timeout: 300
     search_regex: OpenSSH
   delegate_to: localhost
-
-# FIX: Delegate to the IP address, NOT the group name
-- name: Wait for VM to finish Cloud-Init and accept password
-  ansible.builtin.ping:
-  register: result
-  until: result is not failed
-  retries: 30
-  delay: 10
-  # We use the variable because 'add_host' creates the host in memory,
-  # but 'delegate_to' works best with explicit IPs in a localhost play.
-  delegate_to: "{{ target_ip }}"
