@@ -2,3 +2,4 @@ microk8s.config
 vars/all/vault.yml
 ansible-venv/ansible/
 inventory.yml
+inventory.yaml
